@@ -23,10 +23,15 @@ import pytest
 from helen.analyze import (
     average_monthly_outgo,
     detect_recurring,
+    drop_partial_months,
     income_breakdown,
     income_vs_outgo,
     monthly_by_category,
     monthly_outgo,
+    predicted_outgo,
+    runway,
+    uncategorized_report,
+    uncategorized_share,
 )
 
 
@@ -220,3 +225,162 @@ class TestUnemploymentAsIncome:
         # wages only, excluding unemployment
         ivo = income_vs_outgo(self.frame(), income_categories=("Income",))
         assert ivo.loc["2026-09", "income"] == 0.0
+
+
+def _frame(rows):
+    """rows: (date, amount, category) -> a frame shaped like load_analysis_frame."""
+    import pandas as pd
+
+    df = pd.DataFrame(rows, columns=["date", "amount", "category"])
+    df["date"] = pd.to_datetime(df["date"])
+    df["month"] = df["date"].dt.to_period("M")
+    df["is_outflow"] = df["amount"] < 0
+    df["merchant"] = "m"
+    return df
+
+
+class TestUncategorizedReport:
+    @staticmethod
+    def frame():
+        import pandas as pd
+
+        rows = [
+            ("2026-09-02", -900.0, "Uncategorized", "BIG UNKNOWN"),
+            ("2026-09-09", -100.0, "Uncategorized", "BIG UNKNOWN"),
+            ("2026-09-15", -300.0, "Uncategorized", "SMALL UNKNOWN"),
+            ("2026-09-20", -5000.0, "Mortgage", "BANK"),
+            ("2026-09-21", 2000.0, "Income", "WORK"),
+        ]
+        df = pd.DataFrame(rows, columns=["date", "amount", "category", "merchant"])
+        df["date"] = pd.to_datetime(df["date"])
+        df["month"] = df["date"].dt.to_period("M")
+        df["is_outflow"] = df["amount"] < 0
+        return df
+
+    def test_sorted_by_amount_descending(self):
+        r = uncategorized_report(self.frame())
+        assert list(r.index) == ["BIG UNKNOWN", "SMALL UNKNOWN"]
+
+    def test_totals_are_positive(self):
+        assert uncategorized_report(self.frame()).loc["BIG UNKNOWN", "total"] == 1000.0
+
+    def test_counts_occurrences(self):
+        assert uncategorized_report(self.frame()).loc["BIG UNKNOWN", "n"] == 2
+
+    def test_excludes_categorized_and_inflows(self):
+        r = uncategorized_report(self.frame())
+        assert "BANK" not in r.index and "WORK" not in r.index
+
+    def test_shares_sum_to_one(self):
+        assert uncategorized_report(self.frame())["share_of_uncategorized"].sum() == 1.0
+
+    def test_respects_top_n(self):
+        assert len(uncategorized_report(self.frame(), top=1)) == 1
+
+    def test_empty_when_nothing_uncategorized(self):
+        import pandas as pd
+
+        df = self.frame()
+        df["category"] = "Mortgage"
+        assert uncategorized_report(df).empty
+
+
+class TestUncategorizedShare:
+    def test_fraction_of_outflow(self):
+        df = _frame([
+            ("2026-09-01", -250.0, "Uncategorized"),
+            ("2026-09-02", -750.0, "Groceries"),
+        ])
+        assert uncategorized_share(df) == 0.25
+
+    def test_zero_when_all_named(self):
+        assert uncategorized_share(_frame([("2026-09-01", -100.0, "Groceries")])) == 0.0
+
+    def test_ignores_inflows(self):
+        df = _frame([
+            ("2026-09-01", -100.0, "Uncategorized"),
+            ("2026-09-02", 9000.0, "Income"),
+        ])
+        assert uncategorized_share(df) == 1.0
+
+    def test_empty_frame_is_zero_not_a_crash(self):
+        assert uncategorized_share(_frame([])) == 0.0
+
+
+class TestDropPartialMonths:
+    def test_drops_a_month_that_ends_early(self):
+        df = _frame([
+            ("2026-10-15", -100.0, "Groceries"),
+            ("2026-11-03", -100.0, "Groceries"),   # ends on the 3rd
+        ])
+        assert df["month"].max() not in drop_partial_months(df)["month"].values
+
+    def test_keeps_a_month_that_runs_to_the_end(self):
+        df = _frame([
+            ("2026-10-15", -100.0, "Groceries"),
+            ("2026-11-28", -100.0, "Groceries"),
+        ])
+        assert len(drop_partial_months(df)) == 2
+
+    def test_empty_frame(self):
+        assert drop_partial_months(_frame([])).empty
+
+
+class TestPredictedOutgo:
+    @staticmethod
+    def frame():
+        rows = []
+        # six steady months, then a tax lump, then a partial month
+        for m, amt in zip(range(5, 11), (1000, 1100, 900, 1000, 1050, 950), strict=True):
+            rows.append((f"2026-{m:02d}-28", -amt, "Groceries"))
+        rows.append(("2026-08-15", -50000.0, "Taxes"))
+        rows.append(("2026-11-02", -40.0, "Groceries"))   # partial month
+        return _frame(rows)
+
+    def test_excludes_the_partial_month(self):
+        assert predicted_outgo(self.frame())["months"] == 6
+
+    def test_recent_mean_uses_the_last_n_months(self):
+        p = predicted_outgo(self.frame(), recent=3)
+        assert p["recent_mean"] == pytest.approx((1000 + 1050 + 950) / 3)
+
+    def test_lumps_are_excluded_from_the_monthly_figure(self):
+        # a 50k tax payment must not appear in the monthly burn
+        assert predicted_outgo(self.frame())["mean"] < 2000
+
+    def test_lumps_are_reported_annually(self):
+        assert predicted_outgo(self.frame())["lumpy_annual"] == pytest.approx(100000.0)
+
+    def test_median_is_robust_to_a_spike(self):
+        p = predicted_outgo(self.frame())
+        assert p["median"] == pytest.approx(1000.0, abs=50)
+
+    def test_empty_frame_returns_zeros(self):
+        p = predicted_outgo(_frame([]))
+        assert p["recent_mean"] == 0.0 and p["months"] == 0
+
+
+class TestRunway:
+    @staticmethod
+    def frame():
+        rows = []
+        for m in (8, 9, 10):
+            rows.append((f"2026-{m:02d}-28", -2000.0, "Groceries"))
+            rows.append((f"2026-{m:02d}-01", 500.0, "Unemployment"))
+        return _frame(rows)
+
+    def test_net_burn_subtracts_income(self):
+        r = runway(self.frame(), liquid_balance=15000)
+        assert r["monthly_outgo"] == pytest.approx(2000.0)
+        assert r["monthly_income"] == pytest.approx(500.0)
+        assert r["net_burn"] == pytest.approx(1500.0)
+
+    def test_months_remaining(self):
+        assert runway(self.frame(), 15000)["months_remaining"] == pytest.approx(10.0)
+
+    def test_income_exceeding_outgo_is_infinite_runway(self):
+        rows = [("2026-09-28", -100.0, "Groceries"), ("2026-09-01", 9000.0, "Income")]
+        assert runway(_frame(rows), 1000)["months_remaining"] == float("inf")
+
+    def test_zero_balance_is_zero_months(self):
+        assert runway(self.frame(), 0)["months_remaining"] == 0.0

@@ -18,7 +18,7 @@ from helen.enrich import apply_check_notes
 
 
 NOTES = {
-    "2661": {"payee": "Mary Millosovich — home repairs", "category": "HomeRepair", "amount": -5000.00},
+    "2661": {"payee": "J. Contractor — home repairs", "category": "HomeRepair", "amount": -5000.00},
     "2663": {"payee": "MRI lab — medical testing",       "category": "Medical",    "amount": -710.36},
     "9999": {"payee": "Not in data",                     "category": "Ghost",      "amount": -1.00},
 }
@@ -44,7 +44,7 @@ def sample_df() -> pd.DataFrame:
 class TestApplyCheckNotes:
     def test_overwrites_merchant(self):
         out = apply_check_notes(sample_df(), NOTES)
-        assert out.loc[0, "merchant"] == "Mary Millosovich — home repairs"
+        assert out.loc[0, "merchant"] == "J. Contractor — home repairs"
         assert out.loc[1, "merchant"] == "MRI lab — medical testing"
 
     def test_overwrites_category(self):

@@ -53,7 +53,7 @@ class TestCategorizeMerchant:
         assert categorize_merchant("VENMO *MICHAEL COLLIER", RULES) == "Transfers"
 
     def test_income(self):
-        assert categorize_merchant("ASF, DBA INSPERI PAYROLL", RULES) == "Income"
+        assert categorize_merchant("ACME CORP PAYROLL", RULES) == "Income"
 
     def test_no_match_is_uncategorized(self):
         assert categorize_merchant("SOME RANDOM SHOP 123", RULES) == "Uncategorized"
