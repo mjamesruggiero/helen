@@ -92,3 +92,52 @@ class TestCategorizeDataFrame:
         df = self._frame()
         _ = categorize(df, RULES)
         assert "category" not in df.columns
+
+
+class TestLetterBoundaryMatching:
+    """A short needle must not match inside a longer word.
+
+    'IRS' matching 'REPAIRS' filed $7,371 of home repairs as tax payments.
+    """
+
+    RULES = {
+        "Taxes": ["IRS", "FRANCHISE TAX BO"],
+        "Household": ["DSW", "*KOHL", "ETSY"],
+        "Medical": ["CVS"],
+    }
+
+    def test_irs_matches_on_its_own(self):
+        assert categorize_merchant("IRS", self.RULES) == "Taxes"
+
+    def test_irs_does_not_match_inside_repairs(self):
+        assert categorize_merchant(
+            "Plumbing Care Inc — repairs", self.RULES
+        ) == "Uncategorized"
+
+    def test_irs_does_not_match_inside_first(self):
+        assert categorize_merchant(
+            "SQ *LOVE AT FIRST GOSQ.COM", self.RULES
+        ) == "Uncategorized"
+
+    def test_dsw_does_not_match_inside_danceandsway(self):
+        assert categorize_merchant("SP DANCEANDSWAY", self.RULES) == "Uncategorized"
+
+    def test_brand_followed_by_store_number_still_matches(self):
+        # digits are not boundaries: DSW29496 is a DSW store
+        assert categorize_merchant("DSW29496 PLEASANT", self.RULES) == "Household"
+
+    def test_needle_followed_by_punctuation_matches(self):
+        assert categorize_merchant("CVS/PHARMACY #09128", self.RULES) == "Medical"
+        assert categorize_merchant("ETSY*SHOP ONBOARD", self.RULES) == "Household"
+
+    def test_punctuation_led_needle_still_matches(self):
+        assert categorize_merchant("PAYPAL *KOHL S INC", self.RULES) == "Household"
+
+    def test_multi_word_needle(self):
+        assert categorize_merchant("FRANCHISE TAX BO 123", self.RULES) == "Taxes"
+
+    def test_case_insensitive(self):
+        assert categorize_merchant("irs", self.RULES) == "Taxes"
+
+    def test_empty_needle_is_skipped(self):
+        assert categorize_merchant("anything", {"X": [""]}) == "Uncategorized"

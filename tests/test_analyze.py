@@ -21,11 +21,12 @@ import pandas as pd
 import pytest
 
 from helen.analyze import (
-    monthly_outgo,
-    monthly_by_category,
-    income_vs_outgo,
     average_monthly_outgo,
     detect_recurring,
+    income_breakdown,
+    income_vs_outgo,
+    monthly_by_category,
+    monthly_outgo,
 )
 
 
@@ -163,3 +164,59 @@ class TestDetectRecurring:
     def test_sorted_by_annualized_desc(self):
         rec = detect_recurring(sample_df(), min_months=1)  # loosen so >1 row exists
         assert list(rec["annualized"]) == sorted(rec["annualized"], reverse=True)
+
+
+class TestUnemploymentAsIncome:
+    """Unemployment funds the month like wages, but stays separately visible."""
+
+    @staticmethod
+    def frame():
+        import pandas as pd
+
+        rows = [
+            ("2026-08-15", 13000.0, "Income"),
+            ("2026-09-15", 1620.0, "Unemployment"),
+            ("2026-09-20", -500.0, "Groceries"),
+            ("2026-10-15", 1620.0, "Unemployment"),
+            ("2026-10-20", -800.0, "Groceries"),
+        ]
+        df = pd.DataFrame(rows, columns=["date", "amount", "category"])
+        df["date"] = pd.to_datetime(df["date"])
+        df["month"] = df["date"].dt.to_period("M")
+        df["is_outflow"] = df["amount"] < 0
+        df["merchant"] = "x"
+        return df
+
+    def test_unemployment_counts_as_income(self):
+        ivo = income_vs_outgo(self.frame())
+        assert ivo.loc["2026-09", "income"] == 1620.0
+        assert ivo.loc["2026-10", "income"] == 1620.0
+
+    def test_wages_still_count(self):
+        assert income_vs_outgo(self.frame()).loc["2026-08", "income"] == 13000.0
+
+    def test_unemployment_is_not_counted_as_spending(self):
+        # it's in NON_EXPENSE_CATEGORIES, so it must not inflate outgo
+        outgo = monthly_outgo(self.frame())
+        assert outgo.get("2026-09", 0) == 500.0
+
+    def test_net_reflects_the_replacement_income(self):
+        ivo = income_vs_outgo(self.frame())
+        assert ivo.loc["2026-09", "net"] == 1620.0 - 500.0
+
+    def test_breakdown_separates_the_sources(self):
+        bd = income_breakdown(self.frame())
+        assert bd.loc["2026-08", "Income"] == 13000.0
+        assert bd.loc["2026-09", "Unemployment"] == 1620.0
+
+    def test_breakdown_is_empty_when_no_inflows(self):
+        import pandas as pd
+
+        empty = self.frame().iloc[3:4].copy()
+        empty["category"] = "Groceries"
+        assert income_breakdown(empty).empty
+
+    def test_income_categories_are_overridable(self):
+        # wages only, excluding unemployment
+        ivo = income_vs_outgo(self.frame(), income_categories=("Income",))
+        assert ivo.loc["2026-09", "income"] == 0.0

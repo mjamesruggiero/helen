@@ -11,7 +11,18 @@ logger = logging.getLogger(__name__)
 #   Income      - paychecks (an inflow, not spend)
 #   Savings     - contributions to the AmEx high-yield savings (money set aside)
 #   Investments - brokerage contributions (Edward Jones, etc.)
-NON_EXPENSE_CATEGORIES = ("Transfers", "Income", "Savings", "Investments")
+NON_EXPENSE_CATEGORIES = (
+    "Transfers",
+    "Income",
+    "Unemployment",
+    "Savings",
+    "Investments",
+)
+
+# Categories that count as money coming IN. Unemployment is tracked separately
+# from Income so "what do I earn" and "what is replacing earnings" stay
+# distinguishable -- but both are income for runway purposes.
+INCOME_CATEGORIES = ("Income", "Unemployment")
 
 
 def monthly_outgo(df, exclude_categories=NON_EXPENSE_CATEGORIES):
@@ -34,19 +45,39 @@ def monthly_by_category(df, exclude_categories=NON_EXPENSE_CATEGORIES):
     return pivot
 
 
-def income_vs_outgo(df) -> pd.DataFrame:
-    """Per-month income, outgo, and net. Paychecks only count as income."""
-    income = (
-        df[(df["category"] == "Income") & (df["amount"] > 0)]
-        .groupby("month")["amount"]
-        .sum()
-    )
+def income_vs_outgo(df, income_categories=INCOME_CATEGORIES) -> pd.DataFrame:
+    """Per-month income, outgo, and net.
+
+    Income counts inflows in any of `income_categories` -- by default wages
+    AND unemployment, since both fund the month. They're separate categories
+    so the breakdown stays visible; see `income_breakdown`.
+    """
+    inflow = df[df["category"].isin(income_categories) & (df["amount"] > 0)]
+    income = inflow.groupby("month")["amount"].sum()
     outgo = monthly_outgo(df)  # already a month-indexed Series of positive spend
 
     out = pd.DataFrame({"income": income, "outgo": outgo}).fillna(0)
     out["net"] = out["income"] - out["outgo"]
     logger.debug("income_vs_outgo:\n%s", out)
     return out.sort_index()
+
+
+def income_breakdown(df, income_categories=INCOME_CATEGORIES) -> pd.DataFrame:
+    """Per-month inflow split by category. Pure.
+
+    Shows wages vs unemployment vs anything else side by side, which
+    income_vs_outgo deliberately collapses into one number.
+    """
+    inflow = df[df["category"].isin(income_categories) & (df["amount"] > 0)]
+    if inflow.empty:
+        return pd.DataFrame()
+    return (
+        inflow.pivot_table(
+            index="month", columns="category", values="amount",
+            aggfunc="sum", fill_value=0,
+        )
+        .sort_index()
+    )
 
 
 def average_monthly_outgo(df, 
